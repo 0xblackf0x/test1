@@ -1,0 +1,100 @@
+name: iast-gitlab
+
+services:
+  nginx:
+    image: nginx:${NGINX_VERSION:-1.27-alpine}
+    container_name: ${NGINX_CONTAINER_NAME:-iast-nginx}
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      gitlab:
+        condition: service_healthy
+    environment:
+      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:-localhost}
+      NGINX_HTTP_BIND_ADDR: ${NGINX_HTTP_BIND_ADDR:-0.0.0.0}
+      NGINX_HTTP_PORT: ${NGINX_HTTP_PORT:-80}
+      GITLAB_HTTP_PORT: ${GITLAB_HTTP_PORT:-8929}
+      BENCHMARK_APP_PORT: ${BENCHMARK_APP_PORT:-18080}
+      BANK_APP_PORT: ${BANK_APP_PORT:-15000}
+      DJANGO_APP_PORT: ${DJANGO_APP_PORT:-18085}
+      NGINX_CLIENT_MAX_BODY_SIZE: ${NGINX_CLIENT_MAX_BODY_SIZE:-1024m}
+    volumes:
+      - ./nginx/templates:/etc/nginx/templates:ro
+
+  gitlab:
+    image: gitlab/gitlab-ce:${GITLAB_VERSION:-17.11.0-ce.0}
+    container_name: ${GITLAB_CONTAINER_NAME:-iast-gitlab}
+    hostname: ${GITLAB_HOSTNAME:-gitlab.localhost}
+    shm_size: "256m"
+    restart: unless-stopped
+    environment:
+      GITLAB_OMNIBUS_CONFIG: |
+        external_url '${GITLAB_EXTERNAL_URL:-http://gitlab.localhost:8929}'
+        gitlab_rails['initial_root_password'] = '${GITLAB_ROOT_PASSWORD:-ChangeMe12345678!}'
+        gitlab_rails['gitlab_shell_ssh_port'] = ${GITLAB_SSH_PORT:-2222}
+        nginx['listen_port'] = ${GITLAB_HTTP_PORT:-8929}
+        letsencrypt['enable'] = false
+    ports:
+      - "${GITLAB_HTTP_BIND_ADDR:-127.0.0.1}:${GITLAB_HTTP_PORT:-8929}:${GITLAB_HTTP_PORT:-8929}"
+      - "${GITLAB_SSH_BIND_ADDR:-0.0.0.0}:${GITLAB_SSH_PORT:-2222}:22"
+    volumes:
+      - gitlab_config:/etc/gitlab
+      - gitlab_logs:/var/log/gitlab
+      - gitlab_data:/var/opt/gitlab
+    networks:
+      gitlab_net:
+        aliases:
+          - ${GITLAB_HOSTNAME:-gitlab.localhost}
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://127.0.0.1:${GITLAB_HTTP_PORT:-8929}/-/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 20
+      start_period: 120s
+
+  gitlab-runner:
+    image: gitlab/gitlab-runner:${GITLAB_RUNNER_VERSION:-alpine-v17.11.0}
+    container_name: ${RUNNER_CONTAINER_NAME:-iast-gitlab-runner}
+    restart: unless-stopped
+    depends_on:
+      - gitlab
+    volumes:
+      - runner_config:/etc/gitlab-runner
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - gitlab_net
+
+  bootstrap-runner:
+    image: docker:27.5-cli
+    container_name: ${BOOTSTRAP_CONTAINER_NAME:-iast-gitlab-bootstrap}
+    restart: "no"
+    depends_on:
+      - gitlab
+      - gitlab-runner
+    environment:
+      GITLAB_CONTAINER_NAME: ${GITLAB_CONTAINER_NAME:-iast-gitlab}
+      RUNNER_CONTAINER_NAME: ${RUNNER_CONTAINER_NAME:-iast-gitlab-runner}
+      GITLAB_EXTERNAL_URL: ${GITLAB_EXTERNAL_URL:-http://gitlab.localhost:8929}
+      GITLAB_API_URL: ${GITLAB_API_URL:-http://gitlab:8929}
+      GITLAB_BOOTSTRAP_PAT: ${GITLAB_BOOTSTRAP_PAT:-glpat-local-bootstrap-12345}
+      RUNNER_DESCRIPTION: ${RUNNER_DESCRIPTION:-iast-local-docker-runner}
+      RUNNER_TAG_LIST: ${RUNNER_TAG_LIST:-docker,iast,local}
+      CI_DOCKER_NETWORK: ${CI_DOCKER_NETWORK:-iast-gitlab-net}
+      GITLAB_INTERNAL_URL: ${GITLAB_INTERNAL_URL:-http://gitlab:8929}
+      DISABLE_AUTO_DEVOPS: ${DISABLE_AUTO_DEVOPS:-true}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./scripts:/scripts:ro
+    entrypoint: ["/bin/sh", "/scripts/bootstrap-runner.sh"]
+    networks:
+      - gitlab_net
+
+networks:
+  gitlab_net:
+    name: ${CI_DOCKER_NETWORK:-iast-gitlab-net}
+
+volumes:
+  gitlab_config:
+  gitlab_logs:
+  gitlab_data:
+  runner_config:
